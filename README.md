@@ -1,109 +1,149 @@
-# 🧭 Benefit Navigator
+# Benefit Navigator
 
-[![CI](https://github.com/data-geek-astronomy/benefit-navigator/actions/workflows/ci.yml/badge.svg)](https://github.com/data-geek-astronomy/benefit-navigator/actions/workflows/ci.yml)
+Benefits screening assistant that splits model language handling from deterministic eligibility rules with evals.
 
-**An AI assistant that helps people find out which public benefits they may qualify for — in plain language, in about two minutes.**
+![CI](https://github.com/stack-overflow-survivor/benefit-navigator/actions/workflows/ci.yml/badge.svg) ![License](https://img.shields.io/badge/license-MIT-blue) ![Python](https://img.shields.io/badge/python-3.11-blue)
 
-Built for the kind of community nonprofit where a handful of caseworkers field hundreds of "what am I eligible for?" questions a month. A client (or a caseworker on their behalf) describes their household in ordinary words; Benefit Navigator asks a few follow-ups, screens them against programs like SNAP, Medicaid, WIC, LIHEAP, and Lifeline, and explains the results at a 6th-grade reading level with a clear next step.
+**Status:** Working prototype | **Stack:** Python, Streamlit, Anthropic SDK | **Run:** `make app`
 
-> ⚠️ **It is a *pre-screening* tool, not an eligibility decision.** The agency that runs each program makes the final call. The assistant says so, every time, and never promises a benefit.
+[Architecture](#system-architecture) · [Capabilities](#core-capabilities) · [Quickstart](#quickstart) · [Benchmarks](#benchmarks-and-evaluation)
 
----
+## System Architecture
 
-## Why it's built the way it is
+Claude gathers household facts in conversation and calls a screening tool. The tool builds a typed household record and passes it to a deterministic rules engine driven by one YAML file.
 
-The hard part of a benefits tool isn't the chat — it's *being right*, because a confident wrong answer sends a struggling family down the wrong path. So the architecture splits the work in two:
+The engine checks required conditions first, then categorical shortcuts, then income against a Federal Poverty Level threshold. Claude explains the returned statuses and next steps, and the prompt bars it from stating eligibility without the tool.
 
-| Layer | Who does it | Why |
-|---|---|---|
-| **Understand the person** — turn a messy conversation into structured facts (household size, income, situation) | **Claude** (the agent) | Language is exactly what an LLM is good at. |
-| **Decide eligibility** — apply the income thresholds and rules | **A deterministic engine** (`rules.py`, driven by a YAML file) | Eligibility must be auditable and identical every time. The model is told never to compute it itself — it *calls a tool*. |
-
-That separation is the whole design. It means the part that can hurt someone is testable without an API key, and a non-technical program manager can update a threshold by editing one YAML file.
-
-```
-You: there's four of us, two little kids, we make about $3,500 a month
-
-Benefit Navigator:
-  Based on what you shared, here's what's worth pursuing:
-
-  ✅ Likely a good fit
-   • WIC — food and nutrition help for your young child
-   • Medicaid — health coverage for the family
-   • LIHEAP — help with heating/cooling bills
-
-  🟡 Worth applying anyway
-   • SNAP (food) — you're just over the income line, but things like
-     rent and childcare can lower what counts. Applying is free.
-
-  👉 Start with WIC: call your local clinic to set up a visit.
-
-  This is a pre-screening, not a decision — the programs make the final call.
+```text
+[Household conversation]
+      |
+      v
+[Claude agent loop] => [screen_benefits tool]
+      |                       |
+      |                       v
+      |                [Deterministic rules engine]
+      |                       |
+      |                       v
+      |                [programs.yaml thresholds]
+      |                       |
+      v                       v
+[Plain language reply] <= [Per program statuses]
 ```
 
----
+## Core Capabilities
+
+* **Split Decision Path**: The model handles language and fact gathering, while pure Python rules decide every program status
+* **Five Program Screen**: SNAP, Medicaid, WIC, LIHEAP, and Lifeline each return one of four statuses with a reason and next steps
+* **Guarded Rule Order**: Required conditions gate first, categorical enrollment waives only the income test, and unknown income returns a request for more information
+* **Borderline Band**: Income within 10 percent above a limit returns a possible status instead of a hard refusal
+* **Two Front Ends**: A Streamlit chat with result cards and a terminal chat share the same agent and screening tool
+
+## Tech Stack
+
+| Component | Technology | Purpose |
+| --- | --- | --- |
+| Agent layer | Anthropic Python SDK | Claude tool use loop with a six iteration cap |
+| Rules layer | Python and PyYAML | Deterministic screening from editable thresholds |
+| Interface layer | Streamlit and terminal CLI | Staff chat, result cards, and local terminal use |
+| Evaluation layer | Pytest and a YAML case file | Rules tests, tool tests, and scenario checks |
+| Automation | GitHub Actions | Tests and rules evals on push and pull request |
 
 ## Quickstart
 
+### Prerequisites
+
+* **Python**: Version 3.11, matching the version pinned in the CI workflow
+* **Anthropic key**: Required for the chat interfaces and live evals, not for tests or rules evals
+* **Make**: Optional, since every Makefile target wraps a plain Python command
+
+### Local setup
+
+1. Clone the repository and enter the project directory:
+
 ```bash
-git clone <your-fork-url> benefit-navigator && cd benefit-navigator
-python -m venv .venv && source .venv/bin/activate
+git clone https://github.com/stack-overflow-survivor/benefit-navigator.git
+cd benefit-navigator
+```
+
+2. Create an environment and install dependencies:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-
-# The deterministic core needs no API key — prove it works first:
-make test        # unit tests for the rules engine + tools
-make evals       # scenario evals against expected outcomes
-
-# To use the chat, set your key:
-export ANTHROPIC_API_KEY=sk-ant-...     # or cp .env.example .env and edit
-make app         # Streamlit UI at http://localhost:8501
-make cli         # or a terminal chat
 ```
 
----
+3. Run the deterministic checks, which need no API key:
 
-## What's in here
-
-```
-benefit-navigator/
-├── src/benefit_navigator/
-│   ├── rules.py          # deterministic screening engine (the trustworthy core)
-│   ├── models.py         # Household / ProgramResult / ScreeningResult
-│   ├── tools.py          # the two tools Claude can call + dispatcher
-│   ├── agent.py          # manual Claude tool-use loop
-│   ├── prompts.py        # system prompt (judgment + safety rules)
-│   └── config.py         # model + tuning knobs, read from env
-├── knowledge_base/
-│   └── programs.yaml     # ← program rules a non-technical owner edits
-├── app/streamlit_app.py  # staff-facing chat UI
-├── cli.py                # terminal chat
-├── evals/
-│   ├── eval_cases.yaml   # scenarios + expected outcomes + judge rubrics
-│   └── run_evals.py      # 2-layer harness (rules; + agent & LLM judge w/ --live)
-├── tests/                # pytest unit tests (no API key)
-├── data/sample_intake.json
-├── ARCHITECTURE.md       # how it fits together + design decisions
-└── RUNBOOK.md            # operations + handoff guide for whoever owns it next
+```bash
+make test
+make evals
 ```
 
----
+4. Export a key and start the Streamlit interface:
 
-## Evaluation
+```bash
+export ANTHROPIC_API_KEY=your_key_here
+make app
+```
 
-Being wrong is the failure mode that matters, so correctness is tested at two levels (details in [`evals/README.md`](evals/README.md)):
+Open `http://localhost:8501` in a browser. Run `make cli` instead for the terminal chat.
 
-1. **Rules evals** (free, deterministic) — run the engine on each scenario and assert the eligibility status for every program. These are the guardrail on the dangerous part.
-2. **Agent evals** (`make evals-live`) — run the full Claude agent on the natural-language prompt, confirm it actually used the screening tool, and have an **LLM judge** grade the explanation against a rubric (plain language, no guessed eligibility, mentions it's a pre-screening, gives a next step).
+The app reads exported shell variables and Streamlit secrets. It does not load a `.env` file on its own, so copying `.env.example` alone will not configure a local run.
 
----
+Optional variables in `.env.example` set the model, effort, token cap, and tool iteration cap. Defaults in code use `claude-opus-4-8`, medium effort, 4096 tokens, and six tool iterations.
 
-## Built with
+The install, test, rules eval, and Streamlit start steps were run locally on Dec 18, 2026, and the Streamlit server answered with HTTP 200 in headless mode. The chat itself was not exercised in that run because it needs a paid Anthropic API key.
 
-- **Claude** (`claude-opus-4-8`) via the Anthropic Python SDK — adaptive thinking, tool use, and structured outputs for the judge.
-- Python, PyYAML, Streamlit, pytest.
+## Benchmarks And Evaluation
 
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for design decisions and [`RUNBOOK.md`](RUNBOOK.md) for the handoff guide.
+Counts below come from the checked in source, test, and eval files. Pass results come from a fresh local run on Dec 18, 2026 with Python 3.12.3 in a clean virtual environment installed from `requirements.txt`. The CI workflow pins Python 3.11, so the local run used a newer interpreter than CI.
 
-## Disclaimer
+| Metric | Baseline | Current System | Notes |
+| --- | --- | --- | --- |
+| Programs screened per household | Not measured | 5 | Rows in the YAML knowledge base |
+| Tools exposed to the model | Not measured | 2 | Screening and program detail lookup |
+| Unit test functions | Not measured | 16 | Ten rules tests and six tool tests |
+| Rules eval cases | Not measured | 4 | Four household scenarios in YAML |
+| Program status assertions | Not measured | 20 | Five expected statuses per case |
+| Unit tests passed | Not measured | 16 of 16 | `python -m pytest -q` finished in 0.14 seconds |
+| Rules eval cases passed | Not measured | 4 of 4 | `python evals/run_evals.py` in rules mode |
 
-The program rules and income figures in `knowledge_base/programs.yaml` are **illustrative simplifications** for demonstration. They are not legal advice and not a guarantee of eligibility. Before any real-world use, confirm current rules with each administering agency and have the knowledge base reviewed by program staff.
+Reproduce the deterministic checks with:
+
+```bash
+python -m pytest -q
+python evals/run_evals.py
+```
+
+A live layer also exists behind `python evals/run_evals.py --live`. It runs the real agent, checks tool use, and grades replies with a model judge. That layer was skipped in the Dec 18, 2026 verification because it needs a paid Anthropic API key, and the repo holds no recorded result for it.
+
+These counts describe coverage of a small fixture set. They say nothing about screening accuracy against agency decisions or reply quality on real intake conversations.
+
+## Project Structure
+
+```text
+src/benefit_navigator/   Agent loop, rules engine, tools, models, prompt, config
+knowledge_base/          Editable program thresholds in programs.yaml
+app/                     Streamlit chat interface with result cards
+cli.py                   Terminal chat entry point
+evals/                   Scenario cases and the two layer eval harness
+tests/                   Pytest suite for rules and tool dispatch
+data/                    Four sample intake records in JSON
+.github/workflows/       CI running tests and rules evals
+ARCHITECTURE.md          Design decisions and component map
+RUNBOOK.md               Operations and handoff guide
+```
+
+## Limits And Next Steps
+
+* **Illustrative thresholds**: Program limits are simplified examples, and the poverty figures come from the 2024 guidelines named in the YAML file
+* **Screening only**: Output is a starting point for applying, and the agency running each program makes the final decision
+* **No state rules**: A state value is collected in the household record, but the rules engine does not use it
+* **Small coverage**: Five programs, four eval cases, and no recorded live agent results limit what the evidence supports
+* **Next step one**: Run the live eval layer with a paid key and publish its result with the model named
+* **Next step two**: Add state rule overlays and grow the eval set from caseworker flagged screens before any real deployment
+
+Built by Aravind Kumar. More systems at github.com/stack-overflow-survivor
+
+Part of a public AI engineering portfolio covering serving, agents, retrieval, and evaluation.
